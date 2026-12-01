@@ -5,6 +5,17 @@
 # As such it treats most fields as strings (not numbers).
 # The module also parses the informal (as comments) section of authors.
 #
+# To use this module:
+# - Instantiate a TSectionDatFile, eg: tsection_dat = orts_tsection_dat.TSectionDatFile(<file-path>)
+# - Parse the file, eg: tsection_dat.parse_file()
+# - Access the data, eg:
+#   - list_of_sections = tsection_dat.track_sections.sections_list
+#   - a_section = tsection_dat.track_sections.get_section(<index>)
+#   - list_of_shapes = tsection_dat.track_shapes.shape_list
+#   - a_shape = tsection_dat.track_shapes.get_shape(<index>)
+#   - list_of_shape_files = tsection_dat.shape_files
+#   - a_shape_file = tsection_dat.shape_files[<file-name>]
+#
 # Class TSectionDatFile represents the tsection.dat file. It comprises the track section authors, track sections,
 # track shape authors, and track shapes. It adds a supplemental list, track files, which represents the combination
 # of shapes and sections, indexed by shape file name.
@@ -21,6 +32,9 @@
 # such as imperial measures and the author.
 #
 # Class TrackShapesList represents the list of track shapes, indexed by the shape index.
+#
+# Class ShapeFile represents an expanded view of a TrackShape, indexed by file name. When multiple shape indices
+# reference the same shape file, a suffix is added to the filename used for indexing.
 #
 # Copyright (c) 2026 Roger Fischer. MIT License.
 #
@@ -224,7 +238,7 @@ class TrackSectionsList :
 
     def __init__(self, size: int) :
         self._size = size + 1
-        self.sections_list = [TrackSection()] * self._size
+        self.section_list = [TrackSection()] * self._size
         """List of track sections, indexed by the section index."""
         self.bad_indices: set[int] = set()
         """List of track section indices that have parsing issues."""
@@ -301,7 +315,7 @@ class TrackSectionsList :
 
             author = authors.authors_by_idx[section_idx] if section_idx < self._size else ''
             track_section = TrackSection(section_idx, gauge_m, length_m, radius_m, angle_d, skew_d, author)
-            self.sections_list[section_idx] = track_section
+            self.section_list[section_idx] = track_section
         # end for each match (TrackSection block)
 
         if num_matches <= 0 :
@@ -314,7 +328,7 @@ class TrackSectionsList :
     def get_counts(self) -> tuple[int, int, int, int] :
         """Count the track sections by type: all, straight, left, right."""
         num_straight = num_curved_left = num_curved_right = num_indeterminate = num_undefined = 0
-        for ts in self.sections_list :
+        for ts in self.section_list :
             if ts is None or ts.index < 0 :  num_undefined += 1
             elif ts.type == T_STRAIGHT : num_straight += 1
             elif ts.type == T_CURVED_LEFT : num_curved_left += 1
@@ -335,7 +349,7 @@ class TrackSectionsList :
             try :
                 num_idx = int(index.strip())
             except Exception : pass
-        if 0 <= num_idx < len(self.sections_list) : section = self.sections_list[num_idx]
+        if 0 <= num_idx < len(self.section_list) : section = self.section_list[num_idx]
         return section
     # end function get_section
 
@@ -578,6 +592,19 @@ class TrackShapesList :
         return num_all, num_roads, num_tracks, num_junctions, num_crossings, num_turntables
     # end of function get_counts
 
+    def get_shape(self, index) -> TrackShape :
+        """Get a track shape by index (string or integer). May return an undefined shape (index is -1)."""
+        shape = TrackShape(-1) ; num_idx = -1
+        if type(index) == int :
+            num_idx = index
+        else :
+            try :
+                num_idx = int(index.strip())
+            except Exception : pass
+        if 0 <= num_idx < len(self.shape_list) : shape = self.shape_list[num_idx]
+        return shape
+    # end function get_section
+
 # end class TrackShapesList
 
 ########################################################################
@@ -590,18 +617,18 @@ class ExpandedPath :
     def __init__(self, path_type=T_INDETERMINATE, initial_angle_d='', length_m=0.0, radius_m_str='', angle_d_str='', cumulative_angle_d='', end_angle_d='') :
         self.type = path_type
         self.initial_angle_d = adjust_for_reverse_direction(initial_angle_d)
-        self.length_m = length_m
+        self.length_m = reduce_precision(length_m)
         self.radius_m_str = radius_m_str
         """The radius from each curved section, as a space-separated string."""
         self.angle_d_str = angle_d_str
         """The angle from each curved section, as a space-separated string."""
-        self.cumulative_angle_d = cumulative_angle_d
-        self.end_angle_d = end_angle_d
+        self.cumulative_angle_d = reduce_precision(cumulative_angle_d)
+        self.end_angle_d = reduce_precision(end_angle_d)
 
-        self.length_ft = self.length_m * FT_PER_M
+        self.length_ft = reduce_precision(float(self.length_m) * FT_PER_M)
         self.radius_m = is_all_same(self.radius_m_str) or V_MIXED
         """The radius in meters when all sections have the same radius. Otherwise 'mixed'"."""
-        self.radius_ft = self.radius_m if self.radius_m == V_MIXED else '{:.0f}'.format(float(self.radius_m) * FT_PER_M)
+        self.radius_ft = self.radius_m if self.radius_m == V_MIXED else reduce_precision(float(self.radius_m) * FT_PER_M)
         """The radius in feet when all sections have the same radius. Otherwise 'mixed'"."""
         self.angle_d = is_all_same(self.angle_d_str) or V_MIXED
         """The angle in degrees when all sections have the same angle. Otherwise 'mixed'"."""
@@ -694,15 +721,16 @@ class ShapeFile :
     def format_row(self) :
         text = f'"{self.filename}","{self.shape_index}",{self.category},{self.shape_type},{self.num_paths},{self.main_path_idx},{self.num_crossing_points},"{self.shape_author}",'
         if self.main_path_idx : text += self.path_list[int(self.main_path_idx)].format_row()
-        for idx in range(0, len(self.path_list)) :
+        for idx in range(0, min(len(self.path_list), 10)) :
             if not self.main_path_idx or idx != int(self.main_path_idx) :
                 text += self.path_list[idx].format_row()
+        if len(self.path_list) >= 10 : text += '...'
         return text
     # end function format_row
 
     @classmethod
     def format_header(cls) :
-        return 'FileName,ShapeIdx,Category,Type,NumPaths,MainPath,CrossingPoints,Author,' + ExpandedPath.format_header('Main') + ExpandedPath.format_header() + '...'
+        return 'FileName,ShapeIdx,Category,Type,NumPaths,MainPath,CrossingPoints,Author,' + ExpandedPath.format_header('Main') + ExpandedPath.format_header() + ExpandedPath.format_header() + ExpandedPath.format_header() + ExpandedPath.format_header() + '...'
     # end function format_header
 
 # end class ShapeFile
@@ -726,7 +754,7 @@ class TSectionDatFile :
         """List of shape authors."""
         self.track_shapes = TrackShapesList(MAX_INDEX)
         """List of track shapes, indexed by shape index."""
-        self.shape_files = {}
+        self.shape_file_dict = {}
         """List of shape files, indexed by the filename."""
         self._file_text = ''
         """The full text of the tsection.dat file."""
@@ -807,9 +835,9 @@ class TSectionDatFile :
             elif cumulative_angle_d < 0.0 : path_type = T_CURVED_LEFT
             elif cumulative_angle_d > 0.0 : path_type = T_CURVED_RIGHT
             else : path_type = T_STRAIGHT
-            end_angle_d = '{:.0f}'.format(float(path.initial_angle_d) + cumulative_angle_d) if path.initial_angle_d else ''
+            end_angle_d = reduce_precision(float(path.initial_angle_d) + cumulative_angle_d) if path.initial_angle_d else ''
 
-            track_path = ExpandedPath(path_type, path.initial_angle_d, length_m, radius_m_str, angle_d_str, '{:.0f}'.format(cumulative_angle_d), end_angle_d)
+            track_path = ExpandedPath(path_type, path.initial_angle_d, length_m, radius_m_str, angle_d_str, reduce_precision(cumulative_angle_d), end_angle_d)
             path_list.append(track_path)
         # end for each path
 
@@ -827,16 +855,16 @@ class TSectionDatFile :
             num_warn += new_warn
 
             shape_file = ShapeFile(shape.filename, shape.index, shape.category, shape.type, shape.num_paths, shape.main_route_idx, shape.num_crossing_points, shape.author, path_list)
-            if shape.filename in self.shape_files :
-                found = self.shape_files[shape.filename]
+            if shape.filename in self.shape_file_dict :
+                found = self.shape_file_dict[shape.filename]
                 Warn.warn(2, f'filename {shape.filename} with index {shape.index} already in shape file list with index {found.shape_index}.')
                 num_warn += 1
                 # add with a suffix
                 new_name = shape.filename + ' 2'
-                if new_name in self.shape_files : new_name = shape.filename + ' 3'
-                self.shape_files[new_name] = shape_file
+                if new_name in self.shape_file_dict : new_name = shape.filename + ' 3'
+                self.shape_file_dict[new_name] = shape_file
             else :
-                self.shape_files[shape.filename] = shape_file
+                self.shape_file_dict[shape.filename] = shape_file
             num_files += 1
         # end for each shape
 
@@ -877,7 +905,7 @@ def adjust_for_reverse_direction(angle_d: str) -> str :
     v_float = float(angle_d)
     if v_float > 90.0 : v_float = 180 - v_float
     elif v_float < -90.0 : v_float = 180 + v_float
-    return '{:.2f}'.format(v_float)
+    return reduce_precision(v_float)
 
 
 def skip_to_end_of_block(block_text: str, start_pos: int, limit: int) -> int:
@@ -952,7 +980,7 @@ if __name__ == "__main__" :
     # dump track sections
     if dump_all or dump_sections :
         print(TrackSection.format_header())
-        for ts in tsection_dat.track_sections.sections_list :
+        for ts in tsection_dat.track_sections.section_list :
             if ts is not None and ts.index >= 0 : print(ts.format_row())
         sys.stdout.flush()
 
@@ -975,8 +1003,8 @@ if __name__ == "__main__" :
     # dump shape files
     if dump_all or dump_files :
         print(ShapeFile.format_header())
-        for filename in tsection_dat.shape_files :
-            print(tsection_dat.shape_files[filename].format_row())
+        for filename in tsection_dat.shape_file_dict :
+            print(tsection_dat.shape_file_dict[filename].format_row())
         sys.stdout.flush()
 
     exit(0)
