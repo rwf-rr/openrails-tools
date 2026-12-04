@@ -52,9 +52,10 @@ FT_PER_M = 3.28084  # feet per meter
 # track category and types
 C_ROAD = 'Road' ; C_TRACK = 'Track' ; C_TUNNEL_SUFFIX = '-Tunnel' ; C_NOT_DEFINED = 'undefined'
 T_TRACK = 'track' ; T_ROAD = 'road'
-T_CURVED = 'curved' ; T_LEFT = 'left' ; T_RIGHT = 'right' ; T_CURVED_LEFT = 'curved-left' ; T_CURVED_RIGHT = 'curved-right' ; T_STRAIGHT = 'straight'
-T_JUNCTION = 'junction' ; T_JUNCTION_LEFT = 'junction-left' ; T_JUNCTION_RIGHT = 'junction-right' ; T_JUNCTION_3WAY = 'junction-3way' ; T_JUNCTION_SLIP = 'junction-slip'
-T_JUNCTION_CURVED_LEFT = 'junction-curved-left' ; T_JUNCTION_CURVED_RIGHT = 'junction-curved-right'
+T_CURVED = 'curved' ; T_LEFT = 'left' ; T_RIGHT = 'right' ; T_CURVED_LEFT = 'curved-left' ; T_CURVED_RIGHT = 'curved-right'
+T_STRAIGHT = 'straight' ; T_COMPOUND = 'compound'
+T_JUNCTION = 'junction' ; T_JUNCTION_LEFT = 'junction-left' ; T_JUNCTION_RIGHT = 'junction-right' ; T_JUNCTION_3WAY = 'junction-3way'
+T_JUNCTION_SLIP = 'junction-slip' ; T_JUNCTION_CURVED_LEFT = 'junction-curved-left' ; T_JUNCTION_CURVED_RIGHT = 'junction-curved-right'
 T_CROSSING = 'crossing' ; T_TURNTABLE = 'turntable' ; T_NOT_DEFINED = 'undefined' ; T_INDETERMINATE = 'indeterminate'
 V_MIXED = 'mixed'
 
@@ -64,7 +65,7 @@ V_MIXED = 'mixed'
 class Warn :
     """Static class to output a warning messages."""
     CTX_ALL = 'All' ; CTX_FILE = 'Files' ; CTX_SHAPE = 'Shapes' ; CTX_SECTION = 'Sections' ; CTX_AUTHOR = 'Authors' ; CTX_TSECTION = 'TSection'
-    context = 'Main' ; scope = [CTX_ALL] ; level = 1 ; detail = False
+    context = 'Main' ; scope = [CTX_ALL] ; level = 9 ; detail = False
 
     @classmethod
     def set_context(cls, context: str) :
@@ -186,26 +187,26 @@ class TrackSection :
     def __init__(self, index=-1, gauge_m='', length_m='', radius_m='', angle_d='', skew_d='', author='') :
         """Create a TrackSection object, either undefined or with the specified values."""
         self.index = index
-        self.gauge_m = gauge_m
-        self.length_m = length_m
-        self.radius_m = radius_m
-        self.angle_d = angle_d
-        self.skew_d = skew_d
+        self.gauge_m = reduce_precision(gauge_m)
+        self.length_m = reduce_precision(length_m)
+        self.radius_m = reduce_precision(radius_m)
+        self.angle_d = reduce_precision(angle_d)
+        self.skew_d = reduce_precision(skew_d)
         self.author = author
         self.type = T_NOT_DEFINED
 
         if index >= 0 :
             try :
-                self.gauge_ft = '{:.2f}'.format(float(gauge_m) * FT_PER_M) if gauge_m else ''
-                self.length_ft = '{:.2f}'.format(float(length_m) * FT_PER_M) if length_m else ''
-                self.radius_ft = '{:.2f}'.format(float(radius_m) * FT_PER_M) if radius_m else ''
-                self.curve_degree = ('{:.2f}'.format(114.592 * math.asin(15.24/float(radius_m))) if float(radius_m) > 15.24 else '>90') if radius_m else ''
-                if self.angle_d and self.radius_m :
-                    self.length_m = '{:.2f}'.format(math.fabs(float(radius_m) * math.radians(float(angle_d))))
-                    self.length_ft = '{:.2f}'.format(float(self.length_m) * FT_PER_M)
+                self.gauge_ft = reduce_precision(float(self.gauge_m) * FT_PER_M) if self.gauge_m != '' else ''
+                self.length_ft = reduce_precision(float(self.length_m) * FT_PER_M) if self.length_m != '' else ''
+                self.radius_ft = reduce_precision(float(self.radius_m) * FT_PER_M) if self.radius_m != '' else ''
+                self.curve_degree = (reduce_precision(114.592 * math.asin(15.24/float(self.radius_m))) if float(self.radius_m) > 15.24 else '>90') if self.radius_m != '' else ''
+                if self.angle_d != '' and self.radius_m != '' :
+                    self.length_m = reduce_precision(math.fabs(float(self.radius_m) * math.radians(float(self.angle_d))))
+                    self.length_ft = reduce_precision(float(self.length_m) * FT_PER_M)
                     if float(self.angle_d) < 0.0 : self.type = T_CURVED_LEFT
                     elif float(self.angle_d) > 0.0 : self.type = T_CURVED_RIGHT
-                elif self.length_m :
+                elif self.length_m != '' :
                     self.type = T_STRAIGHT
                 else : self.type = T_INDETERMINATE
             except Exception as ex :  # only expect ValueError
@@ -367,7 +368,34 @@ class ShapePath :
         """The angle from the X axis at which the path starts, in string form. Negative is left, positive is right."""
         self.section_refs = section_refs
         """The list of section indices referenced, in string form, space separated."""
+        self.type = T_NOT_DEFINED  # will be set later, as more context is required
+        """The type of the path. Curved, unless all sections are straight."""
     # end constructor
+
+    def set_type(self, main_path_idx: str, section_list: list[TrackSection]) -> str:
+        """Set the type of the Track Shape, based on the referenced track sections."""
+        new_type = T_INDETERMINATE
+        if self.section_refs != '' :
+            ref_list = self.section_refs.split()
+            if len(ref_list) == 1 :
+                new_type = section_list[int(ref_list[0])].type
+            else :
+                num_refs = len(ref_list)
+                num_straight = num_left = num_right = 0
+                # idx in range(0, len(ref_list)) :
+                for idx in ref_list :
+                    if section_list[int(idx)].type == T_STRAIGHT : num_straight += 1
+                    elif section_list[int(idx)].type == T_CURVED_LEFT : num_left += 1
+                    elif section_list[int(idx)].type == T_CURVED_RIGHT : num_right += 1
+                if num_straight == num_refs : new_type = T_STRAIGHT
+                elif num_left == num_refs : new_type = T_CURVED_LEFT
+                elif num_right == num_refs : new_type = T_CURVED_RIGHT
+                elif num_left == 0 : new_type = T_CURVED_RIGHT
+                elif num_right == 0 : new_type = T_CURVED_LEFT
+                else : new_type = T_COMPOUND
+        self.type = new_type
+        return new_type
+    # end function set_type
 
 # end class ShapePath
 
@@ -382,44 +410,61 @@ class TrackShape :
     Values are strings, as they are intended to be exported to a spreadsheet.
     """
 
-    def __init__(self, index=-1, filename='', num_paths='', path_list: list[ShapePath] = None, main_route_idx='', clearance_dist_m='', is_tunnel='', is_road='', is_manual_junction='', is_crossover='', num_crossing_points='', author='') :
+    def __init__(self, index=-1, filename='', num_paths='', path_list: list[ShapePath] = None, main_path_idx='', clearance_dist_m='', is_tunnel='', is_road='', is_manual_junction='', is_crossover='', num_crossing_points='', author='') :
         self.index = index
         self.filename = filename
         self.num_paths = num_paths
         self.path_list = path_list
         """The list of paths (SectionIdx blocks), as ShapePath (initial angle and string-list of referenced track sections."""
-        self.main_route_idx = main_route_idx
-        self.clearance_dist_m = clearance_dist_m
+        self.main_path_idx = main_path_idx
+        self.clearance_dist_m = reduce_precision(clearance_dist_m)
         self.is_tunnel = is_tunnel
         self.is_road = is_road
         self.is_manual_junction = is_manual_junction
         self.is_crossover = is_crossover
         self.num_crossing_points = num_crossing_points
         self.author = author
-        self.type = T_NOT_DEFINED
         self.category = C_NOT_DEFINED
+        self.type = T_NOT_DEFINED
 
         if self.index >= 0 :
             try :
                 self.category = C_ROAD if is_road else C_TRACK
                 if self.is_tunnel : self.category += C_TUNNEL_SUFFIX
-                self.clearance_dist_ft = '{:.2f}'.format(float(self.clearance_dist_m) * FT_PER_M) if self.clearance_dist_m else ''
+                self.clearance_dist_ft = reduce_precision(float(self.clearance_dist_m) * FT_PER_M) if self.clearance_dist_m != '' else ''
                 if 'Turntable' in self.filename or 'trnsfertble' in self.filename : self.type = T_TURNTABLE
                 elif 'Slip' in self.filename : self.type = T_JUNCTION_SLIP
-                elif self.is_crossover or self.num_crossing_points : self.type = T_CROSSING
-                elif (num_paths and int(num_paths) > 1) and (is_manual_junction or main_route_idx or clearance_dist_m) : self.type = T_JUNCTION
-                else :
-                    self.type = T_STRAIGHT
-                    if num_paths and int(num_paths) > 1 : self.type += f'-{num_paths}x'
+                elif self.is_crossover or self.num_crossing_points != '' : self.type = T_CROSSING
+                elif (num_paths != '' and int(num_paths) > 1) and (is_manual_junction or main_path_idx != '' or clearance_dist_m != '') : self.type = T_JUNCTION
+                else : self.type = self.determine_if_straight_or_curved(self.path_list)
             except Exception as ex:  # only expect ValueError
                 Warn.warn(2, f'Failed to create Track Shape with index {index}, exception {type(ex).__name__}, args: {ex.args}')
     # end constructor
+
+    def determine_if_straight_or_curved(self, path_list: [ShapePath]) -> str :
+        """Determine the Track Shape type, if it is straight or curved, based on the paths."""
+        new_type = T_INDETERMINATE
+        if path_list and len(path_list) > 0 :
+            num_paths = len(path_list)
+            num_straight = num_left = num_right = 0
+            for path in path_list :
+                if path.type == T_STRAIGHT : num_straight += 1
+                elif path.type == T_CURVED_LEFT : num_left += 1
+                elif path.type == T_CURVED_RIGHT : num_right +=1
+            if num_straight == num_paths : new_type = T_STRAIGHT
+            elif num_left == num_paths : new_type = T_CURVED_LEFT
+            elif num_right == num_paths : new_type = T_CURVED_RIGHT
+            elif num_left == 0 : new_type = T_CURVED_RIGHT
+            elif num_right == 0 : new_type = T_CURVED_LEFT
+            else : new_type = T_COMPOUND
+        return new_type
+    # end function determine_if_straight_or_curved
 
     def format_row(self) :
         if self.index == -1 : return '-1,unused'
         sections_str = ''
         for p in self.path_list : sections_str += f'{p.initial_angle_d} : {p.section_refs} ; '
-        return f'{self.index},{self.category},{self.type},"{self.filename}",{self.num_paths},{self.main_route_idx},{self.clearance_dist_m},{self.clearance_dist_ft},' \
+        return f'{self.index},{self.category},{self.type},"{self.filename}",{self.num_paths},{self.main_path_idx},{self.clearance_dist_m},{self.clearance_dist_ft},' \
                f'{self.is_tunnel},{self.is_road},{self.is_manual_junction},{self.is_crossover},{self.num_crossing_points},"{self.author}","{sections_str}"'
     # end function format_row
 
@@ -444,7 +489,7 @@ class TrackShapesList :
         """List of unique track shape indices that have parsing problems."""
     # end constructor
 
-    def parse_shapes(self, shapes_text: str, authors: AuthorsList) -> [int, int, int, int] :
+    def parse_shapes(self, shapes_text: str, authors: AuthorsList, sections: TrackSectionsList) -> [int, int, int, int] :
         """Parse the track shapes block and create the list of track shapes."""
         # eg: TrackShape ( 0
         #      FileName ( A1t10mStrt.s )
@@ -461,7 +506,7 @@ class TrackShapesList :
             shape_idx = int(match.group(1))
             offset = match.end()
             path_list = []
-            filename = num_paths = main_route_ref = clearance_dist_m = is_tunnel = is_road = is_manual_junction = is_crossover = num_crossing_points = ''
+            filename = num_paths = main_path_ref = clearance_dist_m = is_tunnel = is_road = is_manual_junction = is_crossover = num_crossing_points = ''
             for _ in range(50):  # hard limit for safety, seen turntables with up to 40 paths
                 next_text = shapes_text[offset:offset+200]  # all tokens should be shorter than 200 chars
                 if next_text.lstrip()[0] == ')':
@@ -504,6 +549,7 @@ class TrackShapesList :
                             Warn.warn(3, f'Number of indexes ({num_indices} vs {num_values}) do not match in Track Shape with index {shape_idx}', ' in string\n' + next_text)
                             num_warn += 1 ; self.bad_indices.add(shape_idx)
                         shape_path = ShapePath(initial_angle_d, indices)
+                        shape_path.set_type(main_path_ref, sections.section_list)
                         path_list.append(shape_path)
                         offset += m2.end()
                 elif m.group(1).lower() == 'mainroute':
@@ -513,7 +559,7 @@ class TrackShapesList :
                         num_warn += 1 ; self.bad_indices.add(shape_idx)
                         offset += skip_to_end_of_block(shapes_text, offset, 50)
                     else:
-                        main_route_ref = m2.group(1)
+                        main_path_ref = m2.group(1)
                         offset += m2.end()
                 elif m.group(1).lower() == 'clearancedist':
                     m2 = re.search('ClearanceDist\\s+\\(\\s*([^ ()\t\n\r\f\v]+)\\s*\\)', next_text, flags=re.IGNORECASE)
@@ -553,11 +599,11 @@ class TrackShapesList :
                     offset += skip_to_end_of_block(shapes_text, offset, 100)
             # end for each token in TrackShape block
 
-            if not filename:
+            if filename == '' :
                 Warn.warn(2, f'FileName not found in Track Shape with index {shape_idx}')
                 num_warn += 1 ; self.bad_indices.add(shape_idx)
                 continue  # ignore this TrackShape block
-            if not num_paths:
+            if num_paths == '':
                 Warn.warn(2, f'NumPaths not found in Track Shape with index {shape_idx}')
                 num_warn += 1 ; self.bad_indices.add(shape_idx)
                 # but continue to use block
@@ -566,7 +612,7 @@ class TrackShapesList :
                 num_warn += 1 ; self.bad_indices.add(shape_idx)
 
             author = authors.authors_by_idx[shape_idx] if shape_idx < self._size else ''
-            track_shape = TrackShape(shape_idx, filename, num_paths, path_list, main_route_ref, clearance_dist_m, is_tunnel, is_road, is_manual_junction, is_crossover, num_crossing_points, author)
+            track_shape = TrackShape(shape_idx, filename, num_paths, path_list, main_path_ref, clearance_dist_m, is_tunnel, is_road, is_manual_junction, is_crossover, num_crossing_points, author)
             self.shape_list[shape_idx] = track_shape
         # end for each match (TrackShape block)
 
@@ -617,21 +663,29 @@ class ExpandedPath :
     def __init__(self, path_type=T_INDETERMINATE, initial_angle_d='', length_m=0.0, radius_m_str='', angle_d_str='', cumulative_angle_d='', end_angle_d='') :
         self.type = path_type
         self.initial_angle_d = adjust_for_reverse_direction(initial_angle_d)
+        """The angle the path starts at."""
         self.length_m = reduce_precision(length_m)
+        """The length along the track, summed from each section."""
         self.radius_m_str = radius_m_str
         """The radius from each curved section, as a space-separated string."""
         self.angle_d_str = angle_d_str
         """The angle from each curved section, as a space-separated string."""
         self.cumulative_angle_d = reduce_precision(cumulative_angle_d)
+        """The accumulated angle of each section."""
         self.end_angle_d = reduce_precision(end_angle_d)
+        """The angle at the end of the section. The cumulative angle added to the initial angle."""
+        self.radius_m = ''
+        """The radius in meters when all sections have the same radius. Otherwise 'mixed'."""
+        self.radius_ft = ''
+        """The radius in feet when all sections have the same radius. Otherwise 'mixed'."""
+        self.angle_d = ''
+        """The angle in degrees when all sections have the same angle. Otherwise 'mixed'."""
 
         self.length_ft = reduce_precision(float(self.length_m) * FT_PER_M)
-        self.radius_m = is_all_same(self.radius_m_str) or V_MIXED
-        """The radius in meters when all sections have the same radius. Otherwise 'mixed'"."""
-        self.radius_ft = self.radius_m if self.radius_m == V_MIXED else reduce_precision(float(self.radius_m) * FT_PER_M)
-        """The radius in feet when all sections have the same radius. Otherwise 'mixed'"."""
-        self.angle_d = is_all_same(self.angle_d_str) or V_MIXED
-        """The angle in degrees when all sections have the same angle. Otherwise 'mixed'"."""
+        if self.radius_m_str != '' :
+            self.radius_m = is_all_same(self.radius_m_str)
+            if self.radius_m != V_MIXED : self.radius_ft = reduce_precision(float(self.radius_m) * FT_PER_M)
+        if self.angle_d_str != '' : self.angle_d = is_all_same(self.angle_d_str)
     # end constructor
 
     def format_row(self) :
@@ -654,11 +708,13 @@ class ShapeFile :
     """Represents a Shape File and its associated track shape and section data.
     Fields are in string form, intended for a CSV file."""
 
-    def __init__(self, filename: str, shape_index: int, category='unknown', shape_type='unknown', num_paths='', main_path_idx='', num_crossing_points='', shape_author='', path_list: list[ExpandedPath] = None) :
+    def __init__(self, filename: str, shape_index: int, category=C_NOT_DEFINED, shape_type=T_NOT_DEFINED, num_paths='', main_path_idx='',
+                 num_crossing_points='', shape_author='', path_list: list[ExpandedPath] = None) :
         self.filename = filename
         self.shape_index = shape_index
         self.category = category
         self.shape_type = shape_type
+        self.subtype = ''  # will be determined later
         self.num_paths = num_paths
         self.main_path_idx = main_path_idx
         self.num_crossing_points = num_crossing_points
@@ -666,16 +722,41 @@ class ShapeFile :
         self.path_list = path_list if path_list else []
         """The list of expanded paths (SectionIdx block), of type ExpandedPath."""
 
-        if self.shape_type == T_JUNCTION :
-            if self.main_path_idx and T_CURVED in self.path_list[int(self.main_path_idx)].type : self.shape_type += '-' + T_CURVED
-            if self.has_only_straight() :   # it is not a junction
-                self.shape_type = T_STRAIGHT
-                if num_paths and int(num_paths) > 1 : self.shape_type += f'-{num_paths}x'
-            elif self.is_3_way() : self.shape_type = T_JUNCTION_3WAY
-            else : self.shape_type += self.find_dominant_direction()
-        elif self.shape_type.startswith(T_CROSSING) :
-            self.shape_type += self.find_dominant_angle()
-        # end constructor
+        # some shapes are incorrectly identified as junctions
+        if self.shape_type == T_JUNCTION and self.has_only_straight() : self.shape_type = T_STRAIGHT
+
+        if self.shape_type == T_STRAIGHT :
+            pass  # no subtype
+
+        elif self.shape_type in [T_CURVED_LEFT, T_CURVED_RIGHT] :
+            if self.path_list[0].radius_m not in ['', V_MIXED] :
+                self.subtype = f'{self.path_list[0].radius_m} m / {self.path_list[0].radius_ft} ft radius'
+
+        elif self.shape_type == T_JUNCTION :
+            if self.is_3_way():
+                self.shape_type = T_JUNCTION_3WAY
+            else :
+                if self.main_path_idx != '' and T_CURVED in self.path_list[int(self.main_path_idx)].type:
+                    self.shape_type += '-' + T_CURVED
+                self.shape_type += self.find_dominant_direction()
+                (radius_m, radius_ft, curve_degree)  = self.find_smallest_radius()
+                if radius_m != '' :
+                    self.subtype = f'{radius_m} m / {radius_ft} ft radius | {curve_degree} degree'
+
+        elif self.shape_type == T_JUNCTION_SLIP :
+            angle = self.find_crossing_angle()
+            if angle != '' : self.subtype = angle + ' angle'
+            if angle != '' : self.subtype = angle + ' angle'
+
+        elif self.shape_type == T_CROSSING :
+            angle = self.find_crossing_angle()
+            if angle != '' : self.subtype = angle + ' angle'
+            if angle != '' : self.subtype = angle + ' angle'
+
+        elif self.shape_type == T_TURNTABLE :
+            if self.num_paths != '' : self.subtype = f'{self.num_paths} tracks'
+
+    # end constructor
 
     def has_only_straight(self) -> bool :
         """Check if all paths are straight."""
@@ -696,7 +777,7 @@ class ShapeFile :
         direction = ''
         num_right = num_left = 0
         for idx in range(0, len(self.path_list)) :
-            if self.main_path_idx and idx == int(self.main_path_idx) : continue  # skip main path
+            if self.main_path_idx != '' and idx == int(self.main_path_idx) : continue  # skip main path
             path = self.path_list[idx]
             if T_LEFT in path.type : num_left += 1
             elif T_RIGHT in path.type : num_right += 1
@@ -704,9 +785,8 @@ class ShapeFile :
         elif num_left > num_right : direction = '-' + T_LEFT
         return direction
 
-    def find_dominant_angle(self) -> str :
-        """Find the dominant angle of a shape. Looks at the initial angle of the paths.
-        Returns an angle suffix, rounded to an integer."""
+    def find_crossing_angle(self) -> str :
+        """Find the angle for a crossing. Returns the initial angle most used in the paths and not 0, rounded to an integer."""
         angle = '' ; angle_dict = {}
         for path in self.path_list :
             angle_int = int(float(path.initial_angle_d))
@@ -715,23 +795,35 @@ class ShapeFile :
             else : angle_dict[str(angle_int)] = 1
         if len(angle_dict) > 0 :
             dominant_angle = max(angle_dict, key=angle_dict.get)
-            angle = '-' + str(abs(int(dominant_angle)))
+            angle = str(abs(int(dominant_angle)))
         return angle
 
+    def find_smallest_radius(self) -> [str, str, str]:
+        """Find the smallest radius and return a tuple with the radius in meters, radius in feet and curve degree."""
+        radius_m_str = radius_ft_str = curve_degree_str = ''
+        radius_m = 999999  # unrealistic large value
+        for path in self.path_list :
+            for r in path.radius_m_str.split() :
+                radius = int(float(r))
+                if radius < radius_m : radius_m = radius
+        if 0 < radius_m < 999999 :
+            radius_m_str = str(radius_m)
+            radius_ft_str = str(int( radius_m * FT_PER_M))
+            if radius_m > 15 : curve_degree_str = str(int(114.592 * math.asin(15.24/radius_m)))
+        return radius_m_str, radius_ft_str, curve_degree_str
+
     def format_row(self) :
-        text = f'"{self.filename}","{self.shape_index}",{self.category},{self.shape_type},{self.num_paths},{self.main_path_idx},{self.num_crossing_points},"{self.shape_author}",'
-        if self.main_path_idx : text += self.path_list[int(self.main_path_idx)].format_row()
+        text = f'"{self.filename}","{self.shape_index}",{self.category},{self.shape_type},"{self.subtype}",{self.num_paths},{self.main_path_idx},{self.num_crossing_points},"{self.shape_author}",'
+        if self.main_path_idx != '' : text += self.path_list[int(self.main_path_idx)].format_row()
         for idx in range(0, min(len(self.path_list), 10)) :
-            if not self.main_path_idx or idx != int(self.main_path_idx) :
+            if self.main_path_idx == '' or idx != int(self.main_path_idx) :
                 text += self.path_list[idx].format_row()
         if len(self.path_list) >= 10 : text += '...'
         return text
-    # end function format_row
 
     @classmethod
     def format_header(cls) :
-        return 'FileName,ShapeIdx,Category,Type,NumPaths,MainPath,CrossingPoints,Author,' + ExpandedPath.format_header('Main') + ExpandedPath.format_header() + ExpandedPath.format_header() + ExpandedPath.format_header() + ExpandedPath.format_header() + '...'
-    # end function format_header
+        return 'FileName,ShapeIdx,Category,Type,SubType,NumPaths,MainPath,CrossingPoints,Author,' + ExpandedPath.format_header('Main') + ExpandedPath.format_header() + ExpandedPath.format_header() + ExpandedPath.format_header() + ExpandedPath.format_header() + '...'
 
 # end class ShapeFile
 
@@ -765,7 +857,8 @@ class TSectionDatFile :
         self._file_text = file_bytes.decode(encoding=enc, errors='replace')
     # end constructor
 
-    def parse_file(self) :
+    def parse_file(self) -> int :
+        tot_warn = 0
 
         # skip some of the preamble
         full_text = self._file_text
@@ -776,14 +869,14 @@ class TSectionDatFile :
         # parse the section authors, eg "Sections     0-  332  original MS/KUJU sections"
         section_authors_text = full_text[offset:offset+16000]  # well past the author section in version 60
         (num_chars, num_parsed, num_warn) = self.section_authors.parse_authors('Sections', section_authors_text)
-        offset += num_chars
+        offset += num_chars ; tot_warn += num_warn
         print(f'Info: {num_parsed} section author definitions found, {num_warn} warnings.', file=sys.stderr)
         (num_indices, num_authors) = self.section_authors.get_counts()
         print(f'Info: {num_indices} section indices have authors; {num_authors} unique section authors.', file=sys.stderr)
 
         # parse the track sections
         (num_chars, num_parsed, num_warn, num_bad) = self.track_sections.parse_sections(full_text[offset:], self.section_authors)
-        offset += num_chars
+        offset += num_chars ; tot_warn += num_warn
         print(f'Info: {num_parsed} Track Section definitions found, {num_warn} warnings, {num_bad} bad blocks.', file=sys.stderr)
         (num_track_sections, num_straight, num_curved_left, num_curved_right) = self.track_sections.get_counts()
         print(f'Info: {"Total": >12} {T_STRAIGHT: >12} {T_CURVED_LEFT: >12} {T_CURVED_RIGHT: >12}', file=sys.stderr)
@@ -794,19 +887,48 @@ class TSectionDatFile :
         # parse the shape authors, eg "Shapes     0-  332  original MS/KUJU sections"
         shape_authors_text = full_text[offset:offset+16000]  # well past the author section in version 60
         (num_chars, num_parsed, num_warn) = self.shape_authors.parse_authors('Shapes', shape_authors_text)
-        offset += num_chars
+        offset += num_chars ; tot_warn += num_warn
         print(f'Info: {num_parsed} shape author definitions found, {num_warn} warnings.', file=sys.stderr)
         (num_indices, num_authors) = self.shape_authors.get_counts()
         print(f'Info: {num_indices} shape indices have authors; {num_authors} unique shape authors.', file=sys.stderr)
 
         # parse the track shapes
-        (num_chars, num_parsed, num_warn, num_bad) = self.track_shapes.parse_shapes(full_text[offset:], self.shape_authors)
-        offset += num_chars
+        (num_chars, num_parsed, num_warn, num_bad) = self.track_shapes.parse_shapes(full_text[offset:], self.shape_authors, self.track_sections)
+        offset += num_chars ; tot_warn += num_warn
         print(f'Info: {num_parsed} Track Shape definitions found, {num_warn} warnings, {num_bad} bad blocks.', file=sys.stderr)
         (num_track_shapes, num_roads, num_tracks, num_junctions, num_crossings, num_turntables) = self.track_shapes.get_counts()
         print(f'Info: {"Total": >12} {C_ROAD: >12} {T_TRACK: >12} {T_JUNCTION: >12} {T_CROSSING: >12} {T_TURNTABLE: >12}', file=sys.stderr)
         print(f'Info: {num_track_shapes: >12} {num_roads: >12} {num_tracks: >12} {num_junctions: >12} {num_crossings: >12} {num_turntables: >12}', file=sys.stderr)
+
+        return tot_warn
     # end function parse_file
+
+    def build_shape_file_list(self) -> tuple[int, int] :
+        """Build the shape file list, by combining track shapes and track sections.
+        The list (dictionary) is indexed by file name."""
+        num_files = num_warn = 0
+
+        for shape in self.track_shapes.shape_list :
+            if shape.index <= 0 : continue  # undefined shape index
+            (new_warn, path_list) = self.build_path_data(shape)
+            num_warn += new_warn
+
+            shape_file = ShapeFile(shape.filename, shape.index, shape.category, shape.type, shape.num_paths, shape.main_path_idx, shape.num_crossing_points, shape.author, path_list)
+            if shape.filename in self.shape_file_dict :
+                found = self.shape_file_dict[shape.filename]
+                Warn.warn(2, f'filename {shape.filename} with index {shape.index} already in shape file list with index {found.shape_index}.')
+                num_warn += 1
+                # add with a suffix
+                new_name = shape.filename + ' 2'
+                if new_name in self.shape_file_dict : new_name = shape.filename + ' 3'
+                self.shape_file_dict[new_name] = shape_file
+            else :
+                self.shape_file_dict[shape.filename] = shape_file
+            num_files += 1
+        # end for each shape
+
+        return num_files, num_warn
+    # end build_shape_file_list
 
     def build_path_data(self, shape: TrackShape) -> tuple[int, list[ExpandedPath]] :
         """For each path in the Track Shape, collect the Track Section data.
@@ -824,9 +946,9 @@ class TSectionDatFile :
                     length_m += float(section.length_m)
                     if section.is_curve() :
                         has_curved = True
-                        if not radius_m_str : radius_m_str = reduce_precision(section.radius_m)
+                        if radius_m_str == '' : radius_m_str = reduce_precision(section.radius_m)
                         else : radius_m_str += ' ' + reduce_precision(section.radius_m)
-                        if not angle_d_str : angle_d_str = reduce_precision(section.angle_d)
+                        if angle_d_str == '' : angle_d_str = reduce_precision(section.angle_d)
                         else : angle_d_str += ' ' + reduce_precision(section.angle_d)
                         cumulative_angle_d += float(section.angle_d)
             # end for each section ref
@@ -834,8 +956,8 @@ class TSectionDatFile :
             if not has_curved :  path_type = T_STRAIGHT
             elif cumulative_angle_d < 0.0 : path_type = T_CURVED_LEFT
             elif cumulative_angle_d > 0.0 : path_type = T_CURVED_RIGHT
-            else : path_type = T_STRAIGHT
-            end_angle_d = reduce_precision(float(path.initial_angle_d) + cumulative_angle_d) if path.initial_angle_d else ''
+            else : path_type = T_COMPOUND
+            end_angle_d = reduce_precision(float(path.initial_angle_d) + cumulative_angle_d) if path.initial_angle_d != '' else ''
 
             track_path = ExpandedPath(path_type, path.initial_angle_d, length_m, radius_m_str, angle_d_str, reduce_precision(cumulative_angle_d), end_angle_d)
             path_list.append(track_path)
@@ -844,64 +966,40 @@ class TSectionDatFile :
         return num_warn, path_list
     # end function build_path_data
 
-    def build_shape_file_list(self) -> tuple[int, int] :
-        """Build the shape file list, by combining track shapes and track sections.
-        The list (dictionary) is indexed by file name."""
-        num_files = num_warn = 0
-
-        for shape in self.track_shapes.shape_list :
-            if shape.index <= 0 : continue  # undefined shape index
-            (new_warn, path_list) = self.build_path_data(shape)
-            num_warn += new_warn
-
-            shape_file = ShapeFile(shape.filename, shape.index, shape.category, shape.type, shape.num_paths, shape.main_route_idx, shape.num_crossing_points, shape.author, path_list)
-            if shape.filename in self.shape_file_dict :
-                found = self.shape_file_dict[shape.filename]
-                Warn.warn(2, f'filename {shape.filename} with index {shape.index} already in shape file list with index {found.shape_index}.')
-                num_warn += 1
-                # add with a suffix
-                new_name = shape.filename + ' 2'
-                if new_name in self.shape_file_dict : new_name = shape.filename + ' 3'
-                self.shape_file_dict[new_name] = shape_file
-            else :
-                self.shape_file_dict[shape.filename] = shape_file
-            num_files += 1
-        # end for each shape
-
-        return num_files, num_warn
-    # end build_shape_file_list
-
 # end class TSectionDatFile
 
 ########################################################################
 
 
-def str_float_to_int_str(val:str) -> str :
+def str_float_to_int_str(val: str) -> str :
     """Truncate a string representation of a float to an integer."""
     return str(int(float(val)))
 
 
 def reduce_precision(val) -> str :
     """Reduce the precision of a float to 3 digits and return as a string."""
-    result = ''
+    if type(val) is str and val == '' : return ''
     if type(val) is not float : val = float(val)
     if val > 99.9 : result = str(int(val))
     elif val > 9.99 : result = '{:.1f}'.format(val)
-    else : result = '{:.2f}'.format(val)
+    elif val > 0.999 : result = '{:.2f}'.format(val)
+    else : result = '{:.3f}'.format(val)
     return result
 
 
 def is_all_same(numbers_str: str) -> str :
-    """Check if the space-separated numbers in a string are the same, and if so return that number."""
+    """Check if the space-separated numbers in a string are the same, and if so return that number.
+    Otherwise, return mixed."""
     found = ''
     for num in numbers_str.split() :
-        if found and num != found : return ''
+        if found and num != found : return V_MIXED
         found = num
     return found
 
 
 def adjust_for_reverse_direction(angle_d: str) -> str :
-    if not angle_d : return angle_d
+    """If the track is defined in the reverse direction (angle over +/- 90 degree), return the forward angle."""
+    if angle_d == '' : return angle_d
     v_float = float(angle_d)
     if v_float > 90.0 : v_float = 180 - v_float
     elif v_float < -90.0 : v_float = 180 + v_float
@@ -939,17 +1037,21 @@ if __name__ == "__main__" :
     parser.add_argument('-w3', '--warn_files', action='store_true', help='Output warnings on files.')
     parser.add_argument('-wl', '--warn_level',type=int, default=0, help='Suppress warnings above this level.')
     parser.add_argument('-wd', '--warn_detail', action='store_true', help='Include additional details in warnings.')
+    parser.add_argument('-w', '--warn', action='store_true', help='Enable all warning categories and levels, but not the additional details.')
 
     args = parser.parse_args()
     tsection_file_path = args.tsection_file_path
     dump_all = args.dump_all
     dump_section_authors = args.dump_section_authors ; dump_sections = args.dump_sections; dump_files = args.dump_files
     dump_shape_authors = args.dump_shape_authors ; dump_shapes = args.dump_shapes
-    warn_scope = [Warn.CTX_ALL] if args.warn_all else []
+    warn_scope = [] ; warn_level = 0 ; warn_detail = False
+    if args.warn : warn_scope = [Warn.CTX_ALL] ; warn_level = 9 ; warn_detail = False
+    if args.warn_all : warn_scope = [Warn.CTX_ALL]
     if args.warn_sections : warn_scope.append(Warn.CTX_SECTION)
     if args.warn_shapes : warn_scope.append(Warn.CTX_SHAPE)
     if args.warn_files : warn_scope.append(Warn.CTX_FILE)
-    warn_level = args.warn_level ; warn_detail = args.warn_detail
+    if args.warn_level : warn_level = args.warn_level
+    if args.warn_detail : warn_detail = True
 
     Warn.set_scope_and_level(warn_scope, warn_level, warn_detail)
 
