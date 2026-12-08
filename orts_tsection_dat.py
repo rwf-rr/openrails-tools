@@ -372,19 +372,29 @@ class ShapePath :
         """The type of the path. Curved, unless all sections are straight."""
     # end constructor
 
-    def set_type(self, main_path_idx: str, section_list: list[TrackSection]) -> str:
-        """Set the type of the Track Shape, based on the referenced track sections."""
+    def set_type(self, shape_idx: int, main_path_idx: str, section_list: list[TrackSection]) -> int :
+        """Set the type of the Track Shape, based on the referenced track sections.
+        Returns the number of warnings reported."""
+        num_warn = 0
         new_type = T_INDETERMINATE
         if self.section_refs != '' :
             ref_list = self.section_refs.split()
             if len(ref_list) == 1 :
-                new_type = section_list[int(ref_list[0])].type
+                idx = int(ref_list[0])
+                if section_list[idx].index < 0 :
+                    Warn.warn(2, f'Section {idx} referenced from Shape {shape_idx} is not defined.')
+                    num_warn += 1
+                else :
+                    new_type = section_list[idx].type
             else :
                 num_refs = len(ref_list)
                 num_straight = num_left = num_right = 0
                 # idx in range(0, len(ref_list)) :
                 for idx in ref_list :
-                    if section_list[int(idx)].type == T_STRAIGHT : num_straight += 1
+                    if section_list[int(idx)].index < 0 :
+                        Warn.warn(2, f'Section {idx} referenced from Shape {shape_idx} is not defined.')
+                        num_warn += 1
+                    elif section_list[int(idx)].type == T_STRAIGHT : num_straight += 1
                     elif section_list[int(idx)].type == T_CURVED_LEFT : num_left += 1
                     elif section_list[int(idx)].type == T_CURVED_RIGHT : num_right += 1
                 if num_straight == num_refs : new_type = T_STRAIGHT
@@ -394,7 +404,7 @@ class ShapePath :
                 elif num_right == 0 : new_type = T_CURVED_LEFT
                 else : new_type = T_COMPOUND
         self.type = new_type
-        return new_type
+        return num_warn
     # end function set_type
 
 # end class ShapePath
@@ -549,7 +559,7 @@ class TrackShapesList :
                             Warn.warn(3, f'Number of indexes ({num_indices} vs {num_values}) do not match in Track Shape with index {shape_idx}', ' in string\n' + next_text)
                             num_warn += 1 ; self.bad_indices.add(shape_idx)
                         shape_path = ShapePath(initial_angle_d, indices)
-                        shape_path.set_type(main_path_ref, sections.section_list)
+                        num_warn += shape_path.set_type(shape_idx, main_path_ref, sections.section_list)
                         path_list.append(shape_path)
                         offset += m2.end()
                 elif m.group(1).lower() == 'mainroute':
