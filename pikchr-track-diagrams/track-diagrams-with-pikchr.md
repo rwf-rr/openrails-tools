@@ -69,7 +69,6 @@ TrackShape ( 77
   XoverPt ( 0 0 15.86433 )
  )
 )
-
 ```
 Next follows the script to render the above shape.
 The script is augmented to better illustrate to how the definition translates into a diagram.
@@ -174,6 +173,32 @@ TrackShape ( 78
  XoverPts ( 1
   XoverPt ( 0 0 15.86433 )
  )
+)
+TrackSection ( 335
+ SectionSize ( 1.5 1.08705 )
+)
+TrackSection ( 187
+ SectionSize ( 1.5 9.56705 )
+)
+TrackSection ( 337
+ SectionSize ( 1.5 0.21177 )
+)
+TrackSection ( 334
+ SectionSize ( 1.5 0 )
+ SectionCurve ( 160 10 )
+)
+TrackSection ( 333
+ SectionSize ( 1.5 0.42354 )
+)
+TrackSection ( 182
+ SectionSize ( 1.5 17.912364 )
+)
+TrackSection ( 176
+ SectionSize ( 1.5 0 )
+ SectionCurve ( 164.0639 10 )
+)
+TrackSection ( 185
+ SectionSize ( 1.5 28.92236 )
 )
 ```
 
