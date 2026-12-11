@@ -382,7 +382,7 @@ class ShapePath :
             if len(ref_list) == 1 :
                 idx = int(ref_list[0])
                 if section_list[idx].index < 0 :
-                    Warn.warn(2, f'Section {idx} referenced from Shape {shape_idx} is not defined.')
+                    Warn.warn(2, f'Undefined Section {idx} referenced from Shape {shape_idx}.')
                     num_warn += 1
                 else :
                     new_type = section_list[idx].type
@@ -392,7 +392,7 @@ class ShapePath :
                 # idx in range(0, len(ref_list)) :
                 for idx in ref_list :
                     if section_list[int(idx)].index < 0 :
-                        Warn.warn(2, f'Section {idx} referenced from Shape {shape_idx} is not defined.')
+                        Warn.warn(2, f'Undefined Section {idx} referenced from Shape {shape_idx}.')
                         num_warn += 1
                     elif section_list[int(idx)].type == T_STRAIGHT : num_straight += 1
                     elif section_list[int(idx)].type == T_CURVED_LEFT : num_left += 1
@@ -420,7 +420,8 @@ class TrackShape :
     Values are strings, as they are intended to be exported to a spreadsheet.
     """
 
-    def __init__(self, index=-1, filename='', num_paths='', path_list: list[ShapePath] = None, main_path_idx='', clearance_dist_m='', is_tunnel='', is_road='', is_manual_junction='', is_crossover='', num_crossing_points='', author='') :
+    def __init__(self, index=-1, filename='', num_paths='', path_list: list[ShapePath] = None, main_path_idx='', clearance_dist_m='', is_tunnel='',
+                 is_road='', is_manual_junction='', is_crossover='', num_crossing_points='', author='', num_section_refs=0, num_unique_refs=0) :
         self.index = index
         self.filename = filename
         self.num_paths = num_paths
@@ -434,6 +435,8 @@ class TrackShape :
         self.is_crossover = is_crossover
         self.num_crossing_points = num_crossing_points
         self.author = author
+        self.num_section_refs = num_section_refs
+        self.num_unique_refs = num_unique_refs
         self.category = C_NOT_DEFINED
         self.type = T_NOT_DEFINED
 
@@ -475,12 +478,12 @@ class TrackShape :
         sections_str = ''
         for p in self.path_list : sections_str += f'{p.initial_angle_d} : {p.section_refs} ; '
         return f'{self.index},{self.category},{self.type},"{self.filename}",{self.num_paths},{self.main_path_idx},{self.clearance_dist_m},{self.clearance_dist_ft},' \
-               f'{self.is_tunnel},{self.is_road},{self.is_manual_junction},{self.is_crossover},{self.num_crossing_points},"{self.author}","{sections_str}"'
+               f'{self.is_tunnel},{self.is_road},{self.is_manual_junction},{self.is_crossover},{self.num_crossing_points},"{self.author}",{self.num_section_refs},{self.num_unique_refs},"{sections_str}"'
     # end function format_row
 
     @classmethod
     def format_header(cls) :
-        return 'ShapeIdx,Category,Type,FileName,NumPaths,MainRoute,"Clearance [m]","Clearance [ft]",Tunnel,Road,ManualJunction,Crossover,CrossingPoints,Author,"Paths (angle : section-refs ; ...)"'
+        return 'ShapeIdx,Category,Type,FileName,NumPaths,MainRoute,"Clearance [m]","Clearance [ft]",Tunnel,Road,ManualJunction,Crossover,CrossingPoints,Author,NumSectionRefs,NumUniqueRefs,"Paths (angle : section-refs ; ...)"'
     # end function format_header
 
 # end class TrackShape
@@ -517,6 +520,7 @@ class TrackShapesList :
             offset = match.end()
             path_list = []
             filename = num_paths = main_path_ref = clearance_dist_m = is_tunnel = is_road = is_manual_junction = is_crossover = num_crossing_points = ''
+            num_section_refs = 0 ; unique_section_refs = set()
             for _ in range(50):  # hard limit for safety, seen turntables with up to 40 paths
                 next_text = shapes_text[offset:offset+200]  # all tokens should be shorter than 200 chars
                 if next_text.lstrip()[0] == ')':
@@ -558,6 +562,8 @@ class TrackShapesList :
                         if num_indices != num_values:
                             Warn.warn(3, f'Number of indexes ({num_indices} vs {num_values}) do not match in Track Shape with index {shape_idx}', ' in string\n' + next_text)
                             num_warn += 1 ; self.bad_indices.add(shape_idx)
+                        num_section_refs += num_values
+                        for idx in indices.split() : unique_section_refs.add(idx.strip())
                         shape_path = ShapePath(initial_angle_d, indices)
                         num_warn += shape_path.set_type(shape_idx, main_path_ref, sections.section_list)
                         path_list.append(shape_path)
@@ -622,7 +628,8 @@ class TrackShapesList :
                 num_warn += 1 ; self.bad_indices.add(shape_idx)
 
             author = authors.authors_by_idx[shape_idx] if shape_idx < self._size else ''
-            track_shape = TrackShape(shape_idx, filename, num_paths, path_list, main_path_ref, clearance_dist_m, is_tunnel, is_road, is_manual_junction, is_crossover, num_crossing_points, author)
+            track_shape = TrackShape(shape_idx, filename, num_paths, path_list, main_path_ref, clearance_dist_m, is_tunnel, is_road,
+                                     is_manual_junction, is_crossover, num_crossing_points, author, num_section_refs, len(unique_section_refs))
             self.shape_list[shape_idx] = track_shape
         # end for each match (TrackShape block)
 
@@ -633,19 +640,22 @@ class TrackShapesList :
         return offset, num_matches, num_warn, len(self.bad_indices)
     # end function parse_shapes
 
-    def get_counts(self) -> tuple[int, int, int, int, int, int] :
+    def get_counts(self) -> tuple[int, int, int, int, int, int, int] :
         """Count the track shapes by type: all, roads, track, junction, crossing, turntables."""
-        num_roads = num_tracks = num_junctions = num_crossings = num_turntables = num_indeterminate = num_undefined = 0
+        num_all = num_roads = num_tracks = num_straight = num_curved = num_junctions = num_crossings = num_turntables = num_indeterminate = num_undefined = 0
         for ts in self.shape_list :
-            if ts is None or ts.index < 0 : num_undefined += 1
-            elif ts.category.startswith(C_ROAD) : num_roads += 1
+            if ts is None or ts.index < 0 : num_undefined += 1 ; continue
+            num_all += 1
+            if ts.category.startswith(C_ROAD) : num_roads += 1 ; continue
+            num_tracks += 1
+            if ts.type.startswith(T_STRAIGHT) : num_straight += 1
+            elif ts.type.startswith(T_CURVED) : num_curved += 1
             elif ts.type.startswith(T_CROSSING) : num_crossings += 1
             elif ts.type.startswith(T_JUNCTION) : num_junctions += 1
-            elif ts.type.startswith(T_TRACK) : num_tracks += 1
             elif ts.type == T_TURNTABLE : num_turntables += 1
             else : num_indeterminate += 1
-        num_all = num_roads + num_tracks + num_junctions + num_crossings + num_turntables
-        return num_all, num_roads, num_tracks, num_junctions, num_crossings, num_turntables
+        sum = num_roads + num_straight + num_curved + num_junctions + num_crossings + num_turntables + num_indeterminate
+        return num_all, num_roads, num_straight, num_curved, num_junctions, num_crossings, num_turntables
     # end of function get_counts
 
     def get_shape(self, index) -> TrackShape :
@@ -719,7 +729,7 @@ class ShapeFile :
     Fields are in string form, intended for a CSV file."""
 
     def __init__(self, filename: str, shape_index: int, category=C_NOT_DEFINED, shape_type=T_NOT_DEFINED, num_paths='', main_path_idx='',
-                 num_crossing_points='', shape_author='', path_list: list[ExpandedPath] = None) :
+                 num_crossing_points='', num_sections=0, shape_author='', path_list: list[ExpandedPath] = None) :
         self.filename = filename
         self.shape_index = shape_index
         self.category = category
@@ -728,6 +738,7 @@ class ShapeFile :
         self.num_paths = num_paths
         self.main_path_idx = main_path_idx
         self.num_crossing_points = num_crossing_points
+        self.num_sections = num_sections
         self.shape_author = shape_author
         self.path_list = path_list if path_list else []
         """The list of expanded paths (SectionIdx block), of type ExpandedPath."""
@@ -823,7 +834,7 @@ class ShapeFile :
         return radius_m_str, radius_ft_str, curve_degree_str
 
     def format_row(self) :
-        text = f'"{self.filename}","{self.shape_index}",{self.category},{self.shape_type},"{self.subtype}",{self.num_paths},{self.main_path_idx},{self.num_crossing_points},"{self.shape_author}",'
+        text = f'"{self.filename}","{self.shape_index}",{self.category},{self.shape_type},"{self.subtype}",{self.num_paths},{self.main_path_idx},{self.num_crossing_points},{self.num_sections},"{self.shape_author}",'
         if self.main_path_idx != '' : text += self.path_list[int(self.main_path_idx)].format_row()
         for idx in range(0, min(len(self.path_list), 10)) :
             if self.main_path_idx == '' or idx != int(self.main_path_idx) :
@@ -833,7 +844,8 @@ class ShapeFile :
 
     @classmethod
     def format_header(cls) :
-        return 'FileName,ShapeIdx,Category,Type,SubType,NumPaths,MainPath,CrossingPoints,Author,' + ExpandedPath.format_header('Main') + ExpandedPath.format_header() + ExpandedPath.format_header() + ExpandedPath.format_header() + ExpandedPath.format_header() + '...'
+        return 'FileName,ShapeIdx,Category,Type,SubType,NumPaths,MainPath,CrossingPoints,NumSections,Author,' + ExpandedPath.format_header('Main') \
+            + ExpandedPath.format_header() + ExpandedPath.format_header() + ExpandedPath.format_header() + ExpandedPath.format_header() + '...'
 
 # end class ShapeFile
 
@@ -906,9 +918,9 @@ class TSectionDatFile :
         (num_chars, num_parsed, num_warn, num_bad) = self.track_shapes.parse_shapes(full_text[offset:], self.shape_authors, self.track_sections)
         offset += num_chars ; tot_warn += num_warn
         print(f'Info: {num_parsed} Track Shape definitions found, {num_warn} warnings, {num_bad} bad blocks.', file=sys.stderr)
-        (num_track_shapes, num_roads, num_tracks, num_junctions, num_crossings, num_turntables) = self.track_shapes.get_counts()
-        print(f'Info: {"Total": >12} {C_ROAD: >12} {T_TRACK: >12} {T_JUNCTION: >12} {T_CROSSING: >12} {T_TURNTABLE: >12}', file=sys.stderr)
-        print(f'Info: {num_track_shapes: >12} {num_roads: >12} {num_tracks: >12} {num_junctions: >12} {num_crossings: >12} {num_turntables: >12}', file=sys.stderr)
+        (num_track_shapes, num_roads, num_straight, num_curved, num_junctions, num_crossings, num_turntables) = self.track_shapes.get_counts()
+        print(f'Info: {"Total": >12} {C_ROAD: >12} {T_STRAIGHT: >12} {T_CURVED: >12} {T_JUNCTION: >12} {T_CROSSING: >12} {T_TURNTABLE: >12}', file=sys.stderr)
+        print(f'Info: {num_track_shapes: >12} {num_roads: >12} {num_straight: >12} {num_curved: >12} {num_junctions: >12} {num_crossings: >12} {num_turntables: >12}', file=sys.stderr)
 
         return tot_warn
     # end function parse_file
@@ -923,7 +935,7 @@ class TSectionDatFile :
             (new_warn, path_list) = self.build_path_data(shape)
             num_warn += new_warn
 
-            shape_file = ShapeFile(shape.filename, shape.index, shape.category, shape.type, shape.num_paths, shape.main_path_idx, shape.num_crossing_points, shape.author, path_list)
+            shape_file = ShapeFile(shape.filename, shape.index, shape.category, shape.type, shape.num_paths, shape.main_path_idx, shape.num_crossing_points, shape.num_section_refs, shape.author, path_list)
             if shape.filename in self.shape_file_dict :
                 found = self.shape_file_dict[shape.filename]
                 Warn.warn(2, f'filename {shape.filename} with index {shape.index} already in shape file list with index {found.shape_index}.')
