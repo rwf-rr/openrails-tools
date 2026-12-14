@@ -680,8 +680,9 @@ class ExpandedPath :
     """Represents an expanded path withing a track shape. Has the track section references resolved and their details added.
     Values are strings, as they are intended to be exported to a spreadsheet."""
 
-    def __init__(self, path_type=T_INDETERMINATE, initial_angle_d='', length_m=0.0, radius_m_str='', angle_d_str='', cumulative_angle_d='', end_angle_d='') :
+    def __init__(self, path_type=T_INDETERMINATE, gauge_m='', initial_angle_d='', length_m=0.0, radius_m_str='', angle_d_str='', cumulative_angle_d='', end_angle_d='') :
         self.type = path_type
+        self.gauge_m = gauge_m
         self.initial_angle_d = adjust_for_reverse_direction(initial_angle_d)
         """The angle the path starts at."""
         self.length_m = reduce_precision(length_m)
@@ -735,6 +736,7 @@ class ShapeFile :
         self.category = category
         self.shape_type = shape_type
         self.subtype = ''  # will be determined later
+        self.gauge_m = path_list[0].gauge_m if path_list and len(path_list) > 0 else ''
         self.num_paths = num_paths
         self.main_path_idx = main_path_idx
         self.num_crossing_points = num_crossing_points
@@ -747,7 +749,7 @@ class ShapeFile :
         if self.shape_type == T_JUNCTION and self.has_only_straight() : self.shape_type = T_STRAIGHT
 
         if self.shape_type == T_STRAIGHT :
-            pass  # no subtype
+            self.subtype = f'{self.path_list[0].length_m} m / {self.path_list[0].length_ft} ft length'
 
         elif self.shape_type in [T_CURVED_LEFT, T_CURVED_RIGHT] :
             if self.path_list[0].radius_m not in ['', V_MIXED] :
@@ -834,7 +836,7 @@ class ShapeFile :
         return radius_m_str, radius_ft_str, curve_degree_str
 
     def format_row(self) :
-        text = f'"{self.filename}","{self.shape_index}",{self.category},{self.shape_type},"{self.subtype}",{self.num_paths},{self.main_path_idx},{self.num_crossing_points},{self.num_sections},"{self.shape_author}",'
+        text = f'"{self.filename}","{self.shape_index}",{self.category},{self.shape_type},"{self.subtype}",{self.gauge_m},{self.num_paths},{self.main_path_idx},{self.num_crossing_points},{self.num_sections},"{self.shape_author}",'
         if self.main_path_idx != '' : text += self.path_list[int(self.main_path_idx)].format_row()
         for idx in range(0, min(len(self.path_list), 10)) :
             if self.main_path_idx == '' or idx != int(self.main_path_idx) :
@@ -844,7 +846,7 @@ class ShapeFile :
 
     @classmethod
     def format_header(cls) :
-        return 'FileName,ShapeIdx,Category,Type,SubType,NumPaths,MainPath,CrossingPoints,NumSections,Author,' + ExpandedPath.format_header('Main') \
+        return 'FileName,ShapeIdx,Category,Type,SubType,"Gauge [m]",NumPaths,MainPath,CrossingPoints,NumSections,Author,' + ExpandedPath.format_header('Main') \
             + ExpandedPath.format_header() + ExpandedPath.format_header() + ExpandedPath.format_header() + ExpandedPath.format_header() + '...'
 
 # end class ShapeFile
@@ -868,7 +870,7 @@ class TSectionDatFile :
         """List of shape authors."""
         self.track_shapes = TrackShapesList(MAX_INDEX)
         """List of track shapes, indexed by shape index."""
-        self.shape_file_dict = {}
+        self.shape_file_dict: dict[str, ShapeFile] = {}
         """List of shape files, indexed by the filename."""
         self._file_text = ''
         """The full text of the tsection.dat file."""
@@ -880,6 +882,8 @@ class TSectionDatFile :
     # end constructor
 
     def parse_file(self) -> int :
+        """Parse the tsection.dat file. Build the TrackSectionsList and TrackShapesList.
+        Return the number of warnings."""
         tot_warn = 0
 
         # skip some of the preamble
@@ -927,7 +931,7 @@ class TSectionDatFile :
 
     def build_shape_file_list(self) -> tuple[int, int] :
         """Build the shape file list, by combining track shapes and track sections.
-        The list (dictionary) is indexed by file name."""
+        The list (dictionary) is indexed by file name. Returns the number of files and number of warnings."""
         num_files = num_warn = 0
 
         for shape in self.track_shapes.shape_list :
@@ -955,7 +959,7 @@ class TSectionDatFile :
     def build_path_data(self, shape: TrackShape) -> tuple[int, list[ExpandedPath]] :
         """For each path in the Track Shape, collect the Track Section data.
         Returns a list of PathData."""
-        path_list = [] ; num_warn = 0
+        path_list = [] ; gauge_m = '' ; num_warn = 0
         for path in shape.path_list :  # for each path
             path_type = T_INDETERMINATE ; length_m = 0.0 ; cumulative_angle_d = 0.0 ; has_curved = False ; radius_m_str = '' ; angle_d_str = ''
             idx_list = path.section_refs.split()
@@ -965,6 +969,7 @@ class TSectionDatFile :
                     Warn.warn(2, f'TrackSection with index "{idx}" for TrackShape with index {shape.index} and filename {shape.filename} not found.')
                     num_warn += 1
                 else :
+                    if gauge_m == '' and section.gauge_m != '' and float(section.gauge_m) > 0 : gauge_m = section.gauge_m
                     length_m += float(section.length_m)
                     if section.is_curve() :
                         has_curved = True
@@ -981,7 +986,7 @@ class TSectionDatFile :
             else : path_type = T_COMPOUND
             end_angle_d = reduce_precision(float(path.initial_angle_d) + cumulative_angle_d) if path.initial_angle_d != '' else ''
 
-            track_path = ExpandedPath(path_type, path.initial_angle_d, length_m, radius_m_str, angle_d_str, reduce_precision(cumulative_angle_d), end_angle_d)
+            track_path = ExpandedPath(path_type, gauge_m, path.initial_angle_d, length_m, radius_m_str, angle_d_str, reduce_precision(cumulative_angle_d), end_angle_d)
             path_list.append(track_path)
         # end for each path
 
