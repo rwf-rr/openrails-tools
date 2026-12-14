@@ -19,7 +19,7 @@ track_systems = {
     'ScaleRail' : r'H:\OpenRails-Originals\Track Systems\ScaleRail\ScaleRail-ModernProfile\GLOBAL\SHAPES',
     'ScaleRoads' : r'H:\OpenRails-Originals\Track Systems\ScaleRail\ScaleRoads\Global\Shapes',
     'US3Tracks' : r'H:\OpenRails-Originals\Track Systems\US3Tracks\Shapes',
-    'YTracks' : r'H:\OpenRails-Originals\Track Systems\XTracks\GLOBAL\SHAPES',
+    'YTracks' : r'H:\OpenRails-Originals\Track Systems\YTracks\Global\shapes',
     'ZTracks' : r'H:\OpenRails-Originals\Track Systems\ZTracks\Global\Shapes'
     # 'DBTracks' : r''
 }
@@ -30,14 +30,14 @@ track_systems = {
 parser = argparse.ArgumentParser(description='''List the track sections installed in GLOBAL.
 Scans the specified tsection.dat and checks if the referenced shape file exists.
 Outputs a line for each installed track section, indexed by the shape file name.
-Optionally checks what track system the track is from.
+Optionally checks what track system supports the track shape.
 Does _not_ consider tracks in the route specific tsection.dat.''')
 parser.add_argument('tsection_file_path', type=pathlib.Path, help='The path to the tsection.dat file.')
 parser.add_argument('global_dir_path', nargs='?', type=pathlib.Path, help='Optional. The path to the GLOBAL folder. Defaults to the folder of the tsection.dat file.')
 parser.add_argument('shapes_dir_path', nargs='?', type=pathlib.Path, help='Optional. The path to the SHAPES folder. Defaults to the SHAPES folder in the same folder as the tsection.dat file.')
-parser.add_argument('-a', '--all', action='store_true', default=0, help='Report all shape files, not just the installed ones.')
-parser.add_argument('-t', '--track-only', action='store_true', default=0, help='Report only on track (not roads).')
-parser.add_argument('-s', '--system', action='store_true', default=0, help='Report what track system the shape file is part of. Uses the built-in list.')
+parser.add_argument('-a', '--all', action='store_true', help='Report all shape files, not just the installed ones.')
+parser.add_argument('-t', '--track-only', action='store_true', help='Report only on track (not roads).')
+parser.add_argument('-s', '--system', action='store_true', help='Report what track systems includes the shape file. Uses a built-in list of track systems.')
 parser.add_argument('-v', '--verbose', action='count', default=0, help='Be more verbose. Option may be repeated.')
 args = parser.parse_args()
 tsection_file_path = args.tsection_file_path
@@ -69,10 +69,11 @@ num_warn = tsd_file.parse_file()
 (num_files, more_warn) = tsd_file.build_shape_file_list()
 print(f'Info: tsection.dat parsed with {num_warn + more_warn} warnings; found {num_files} shape files referenced.', file=sys.stderr)
 
-num_installed = num_other = 0
+num_files = num_installed = num_other = 0
 processed_file_list = list()
 sys_count = {}
 header_str = 'FileName,Category,Type,SubType,Author'
+if list_all : header_str += ',Installed'
 if report_track_system:
     for track_sys_key in track_systems :
         sys_count[track_sys_key] = 0
@@ -90,9 +91,12 @@ for file_key in tsd_file.shape_file_dict :
     processed_file_list.append(filename)
 
     filepath = pathlib.Path(shapes_dir_path / filename)
-    if filepath.is_file() or list_all :
-        num_installed += 1
+    is_installed = filepath.is_file()
+    if is_installed or list_all :
+        num_files += 1
+        if is_installed : num_installed += 1
         out_str = f'"{filename}",{shape_file.category},{shape_file.shape_type},"{shape_file.subtype}","{shape_file.shape_author}"'
+        if list_all : out_str += ',y' if is_installed else ','
 
         if report_track_system :
             num_found = 0
@@ -109,7 +113,7 @@ for file_key in tsd_file.shape_file_dict :
         print(out_str)
 # end for each shape file
 
-print(f'Info: {num_installed} files found.', file=sys.stderr)
+print(f'Info: {num_files} files found, of which {num_installed} are installed.', file=sys.stderr)
 
 if report_track_system :
     for track_sys_key in sys_count :
