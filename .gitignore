@@ -176,3 +176,5 @@ data-files/
 # sandbox and experimental files
 sandbox/
 
+# downloaded, not cloned
+orzip-pwillard/
