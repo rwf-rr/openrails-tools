@@ -9,7 +9,6 @@
 #
 
 import pathlib
-import math
 import re
 import sys
 
@@ -18,7 +17,7 @@ MAX_INDEX = 40000
 """Largest index seen in tsection.dat version 60."""
 
 # Track Node Types
-NT_END = 'EndNode' ; NT_VECTOR = 'VectorNode' ; NT_JUNCTION = 'JunctionNode' ; NT_UNDEFINED = 'undefined'
+NT_END = 'TrEndNode' ; NT_VECTOR = 'TrVectorNode' ; NT_JUNCTION = 'TrJunctionNode' ; NT_UNDEFINED = 'undefined'
 
 verbose = 2  # may be changed directly from outside
 
@@ -26,6 +25,7 @@ verbose = 2  # may be changed directly from outside
 def warn(level: int, message: str) :
     if level <= verbose : print(message, file=sys.stderr)
 # end warn()
+
 
 def find_end_of_block(block_text: str, start_offset: int, limit: int) -> int:
     """Find the end of the block and return its offset. Handles nested sub-blocks.
@@ -70,6 +70,15 @@ class LocationReference :
         self.ax = ax ; self.ay = ay ; self.az = az
     # end constructor
 
+    def format_in_dot_notation(self, prefix_with_dot: str) -> str :
+        uid_prefix = f'{prefix_with_dot}UiD.'
+        out = f'{uid_prefix}WorldX: {self.wx}\n{uid_prefix}WorldZ: {self.wz}\n{uid_prefix}WorldFileUiD: {self.wuid}\n'
+        out += f'{uid_prefix}TileX: {self.tx}\n{uid_prefix}TileZ: {self.tz}\n'
+        out += f'{uid_prefix}X: {self.x}\n{uid_prefix}Y: {self.y}\n{uid_prefix}Z: {self.z}\n'
+        out += f'{uid_prefix}AngleX: {self.ax}\n{uid_prefix}AngleY: {self.ay}\n{uid_prefix}AngleZ: {self.az}\n'
+        return out
+    # end format_in_dot_notation()
+
 # end class LocationReference
 
 
@@ -90,6 +99,14 @@ class TrVectorSection :
         self.location_uid = location
         """The location and orientation of the vector section."""
     # end constructor
+
+    def format_in_dot_notation(self, prefix_with_dot: str, ordinal: int) -> str :
+        vs_prefix = f'{prefix_with_dot}TrVectorSection({ordinal:0>3}).'
+        out = f'{vs_prefix}SectionIndex : {self.section_ref}\n{vs_prefix}ShapeIndex: {self.shape_ref}\n'
+        out += f'{vs_prefix}Flag1: {self.flag1:b}\n{vs_prefix}Flag2: {self.flag2:b}\n'
+        out += self.location_uid.format_in_dot_notation(vs_prefix)
+        return out
+    # end format_in_dot_notation()
 
 # end class VectorSection
 
@@ -121,6 +138,47 @@ class TrackNode :
         """List of referenced shape nodes (in tsection.dat). Zero for end nodes, one for junction nodes,
         one or more for vector nodes. Supplemental."""
     # end constructor
+
+    @classmethod
+    def format_header(cls) -> str :
+        return 'NodeIndex,NodeType,#Sections,TrackShapeIndices,#InPins,InPinIdx/Dir,#OutPins,OutPinIdx/Dir'
+    # end format_header()
+
+    def format_row(self) -> str :
+        """Format the data from the track node into a CSV row."""
+        in_pins = out_pins = ''
+        shapes = ';'.join(map(str, self.shape_ref_list))
+        for i in range(0, self.num_in_pins) : in_pins += f'{self.pin_list[i].other_node_ref}/{self.pin_list[i].end_of_other};'
+        for i in range(self.num_in_pins, len(self.pin_list)) : out_pins += f'{self.pin_list[i].other_node_ref}/{self.pin_list[i].end_of_other};'
+        out = f'{self.node_index},{self.node_type},{len(self.vector_section_list)},"{shapes}",{self.num_in_pins},"{in_pins}",{self.num_out_pins},"{out_pins}"'
+        return out
+    # end format_row()
+
+    def format_in_dot_notation(self, prefix_with_dot: str) -> str :
+        node_prefix = f'{prefix_with_dot}TrackNode({self.node_index:0>4}).'
+        out = f'{node_prefix}NodeIndex: {self.node_index}\n{node_prefix}NodeType: {self.node_type}\n'
+        if self.node_type == NT_VECTOR :
+            out += f'{node_prefix}TrVectorSections: {len(self.vector_section_list)}\n'
+            vs_prefix = f'{node_prefix}TrVectorSections.'
+            for i in range(0, len(self.vector_section_list)) :
+                vs = self.vector_section_list[i]
+                out += vs.format_in_dot_notation(vs_prefix, i)
+            out += f'{node_prefix}TrItemRefs: {len(self.item_ref_list)}\n'
+            for i in range(0, len(self.item_ref_list)) :
+                out += f'{node_prefix}TrItemRefs.TrItemRef({i:0>2}).ItemIndex: {self.item_ref_list[i]}\n'
+        elif self.node_type == NT_JUNCTION :
+            out += f'{node_prefix}ShapeIndex: {self.shape_ref_list[0]}\n'
+        pins_prefix = f'{node_prefix}TrPins.'
+        out += f'{pins_prefix}InPins: {self.num_in_pins}\n'
+        for i in range(0, self.num_in_pins) :
+            out += f'{pins_prefix}InPin({i}).NodeIndex: {self.pin_list[i].other_node_ref}\n{pins_prefix}InPin({i}).NodeEnd: {self.pin_list[i].end_of_other}\n'
+        out += f'{pins_prefix}OutPins: {self.num_out_pins}\n'
+        for i in range(self.num_in_pins, len(self.pin_list)) :
+            out += f'{pins_prefix}OutPin({i}).NodeIndex: {self.pin_list[i].other_node_ref}\n{pins_prefix}OutPin({i}).NodeEnd: {self.pin_list[i].end_of_other}\n'
+        if self.location_uid :
+            out += self.location_uid.format_in_dot_notation(node_prefix)
+        return out
+    # end format_in_dot_notation()
 
 # end class TrackNode
 
@@ -353,7 +411,7 @@ class TrackDB :
         m = re.search('\\s*(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s*',
                       text_block, flags=re.IGNORECASE | re.MULTILINE)
         if not m or m.lastindex < 12 :
-            warn(2, f'Warning: failed to parse location UiD for Track Node with index {node_index}.', file=sys.stderr)
+            warn(2, f'Warning: failed to parse location UiD for Track Node with index {node_index}.')
             num_warn += 1
         else:
             location = LocationReference(int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(5)), int(m.group(6)),
@@ -377,6 +435,15 @@ class TrackDB :
         return num_track_nodes, num_vector_nodes, num_junction_nodes, num_end_nodes
     # end get_counts()
 
+    def build_track_shape_list(self):
+        """Build the track shape list. It is a dictionary with the track shape index as the key and the count of use as the value."""
+        for track_node in self.track_node_list :
+            if not track_node or track_node.node_index == -1 : continue
+            for shape_index in track_node.shape_ref_list :
+                if shape_index in self.track_shape_dict : self.track_shape_dict[shape_index] += 1
+                else : self.track_shape_dict[shape_index] = 1
+    # end build_track_shape_list()
+
 # end class TrackDatabase
 
 
@@ -385,16 +452,22 @@ class TrackDB :
 if __name__ == "__main__" :
     import argparse
 
-    parser = argparse.ArgumentParser(description='''Parse the specified track database (.tdb) file.''')
+    parser = argparse.ArgumentParser(description='''Parse the specified track database (.tdb) file. TrItems are not yet implemented.''')
     parser.add_argument('tdb_file_path', type=pathlib.Path, help='The path to a route\'s track database (.tdb) file.')
+    parser.add_argument('-dn', '--dump-nodes', action='store_true', help='Dump the Track Nodes (in an abbreviated form).')
+    parser.add_argument('-ds', '--dump-shapes', action='store_true', help='Dump the shape counts (track shape index and number of times used).')
+    parser.add_argument('-dd', '--dump-dot_notation', action='store_true', help='Dump the Track DB in dot notation.')
     parser.add_argument('-v', '--verbose', action='count', default=0, help='Be more verbose. Option may be repeated.')
 
     args = parser.parse_args()
     tdb_file_path = args.tdb_file_path
     verbose = args.verbose
+    dump_shape_counts = args.dump_shapes
+    dump_nodes = args.dump_nodes
+    dump_dot_notation = args.dump_dot_notation
 
     if not tdb_file_path.is_file() :
-        print( f'Error: Track Dtabase (.tdb) file "{tdb_file_path}" does not exist.', file=sys.stderr)
+        print( f'Error: Track Database (.tdb) file "{tdb_file_path}" does not exist.', file=sys.stderr)
         sys.exit(1)
 
     tdb = TrackDB(tdb_file_path)
@@ -403,6 +476,26 @@ if __name__ == "__main__" :
     print(f'Info: parsed the track database file, {num_warn} warnings.', file=sys.stderr)
     (num_track_nodes, num_vector_nodes, num_junction_nodes, num_end_nodes) = tdb.get_counts()
     print(f'Info: {num_track_nodes} track nodes, {num_vector_nodes} vector nodes, {num_junction_nodes} junction nodes, {num_end_nodes} end nodes.', file=sys.stderr)
+
+    tdb.build_track_shape_list()
+    print(f'info: {len(tdb.track_shape_dict)} unique shapes in {num_track_nodes} track nodes', file=sys.stderr)
+
+    if dump_nodes :
+        print(TrackNode.format_header())
+        for tn in tdb.track_node_list :
+            if not tn or tn.node_index < 0 : continue
+            print(tn.format_row())
+
+    if dump_shape_counts :
+        print('TrackShapeIndex,NumUsed')
+        for key, value in sorted(tdb.track_shape_dict.items(), key=lambda item: item[1], reverse=True):
+            print(f'{key: >15},{value: >7}')
+
+    if dump_dot_notation :
+        print(f'TrackDB.TrackNodes: {num_track_nodes}')
+        for tn in tdb.track_node_list :
+            if not tn or tn.node_index < 0 : continue
+            print(tn.format_in_dot_notation('TrackDB.TrackNodes.'), end='')
 
     exit(0)
 # end module orts_track_db.py
